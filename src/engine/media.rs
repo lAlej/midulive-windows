@@ -2,25 +2,40 @@
 //! hardware) en su propio hilo y publica cada fotograma a su hora. El audio
 //! entra en el mezclador como una entrada más, al mismo reloj que la imagen.
 
-use super::audio::{AudioInput, BLOCK_FRAMES, SAMPLE_RATE};
+use super::audio::AudioInput;
+#[cfg(target_os = "macos")]
+use super::audio::{BLOCK_FRAMES, SAMPLE_RATE};
 use super::capture::FrameSlot;
+#[cfg(target_os = "macos")]
 use objc2::rc::autoreleasepool;
+#[cfg(target_os = "macos")]
 use objc2_core_media::CMSampleBuffer;
+#[cfg(target_os = "macos")]
 use platform::av::{Asset, Reader};
+#[cfg(target_os = "macos")]
 use platform::cm::{SampleBufferExt, seconds};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::Ordering;
+#[cfg(target_os = "macos")]
 use std::time::{Duration, Instant};
 
 /// Margen de decodificación. Ambas pistas conservan su hora de presentación.
+#[cfg(target_os = "macos")]
 const VIDEO_LEAD: Duration = Duration::from_millis(45);
+#[cfg(target_os = "macos")]
 const AUDIO_LEAD: Duration = Duration::from_millis(110);
 /// Margen de audio entregado por debajo del cual se vuelve a rellenar.
+#[cfg(target_os = "macos")]
 const AUDIO_REFILL: Duration = Duration::from_millis(80);
 /// Espera máxima entre vueltas del bucle (para atender a la cancelación).
+#[cfg(target_os = "macos")]
 const MAX_WAIT: Duration = Duration::from_millis(20);
 /// Más que esto (unos 115 días) sólo lo declara un archivo dañado.
+#[cfg(target_os = "macos")]
 const MAX_DURATION_SECS: f64 = 1.0e7;
+#[cfg(target_os = "macos")]
 const CHANNELS: usize = 2;
 
 /// Ajustes que cambian sin reiniciar la reproducción.
@@ -36,11 +51,13 @@ impl Default for VideoControl {
 }
 
 /// Reproduce mientras existe; al soltarlo se detiene.
+#[cfg(target_os = "macos")]
 pub struct VideoPlayer {
     cancelled: Arc<AtomicBool>,
     control: Arc<VideoControl>,
 }
 
+#[cfg(target_os = "macos")]
 impl VideoPlayer {
     /// `active`: si alguien usa los frames. Mientras no (ventana oculta y sin
     /// emisión ni grabación) el reloj y el audio siguen, pero no se decodifica la
@@ -61,6 +78,7 @@ impl VideoPlayer {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for VideoPlayer {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
@@ -68,10 +86,36 @@ impl Drop for VideoPlayer {
     }
 }
 
+/// Stub sin decodificación en plataformas distintas de macOS.
+#[cfg(not(target_os = "macos"))]
+pub struct VideoPlayer {
+    control: Arc<VideoControl>,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl VideoPlayer {
+    /// `active`: si alguien usa los frames. En Windows aún no está implementado.
+    pub fn start(path: &str, _slot: Arc<FrameSlot>, control: Arc<VideoControl>, _active: Arc<AtomicBool>, _fps: u32) -> Self {
+        if !path.is_empty() {
+            log::warn!("Reproducción de vídeo ({path}): No implementado aún en Windows");
+        }
+        Self { control }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl Drop for VideoPlayer {
+    fn drop(&mut self) {
+        self.control.audio.clear();
+    }
+}
+
 /// Una pasada por el archivo (cada vuelta del bucle crea un lector nuevo).
+#[cfg(target_os = "macos")]
 type Pass = Reader;
 
 /// Cómo acabó (un tramo de) una pasada.
+#[cfg(target_os = "macos")]
 enum PassEnd {
     /// Llegó al final del archivo. `produced`: salió imagen o audio.
     Finished { produced: bool },
@@ -80,6 +124,7 @@ enum PassEnd {
     Switch { at: Duration, audio_at: Duration },
 }
 
+#[cfg(target_os = "macos")]
 fn play(path: &str, slot: &FrameSlot, control: &VideoControl, cancelled: &AtomicBool, active: &AtomicBool, fps: u32) {
     if path.is_empty() {
         return;
@@ -192,6 +237,7 @@ fn play(path: &str, slot: &FrameSlot, control: &VideoControl, cancelled: &Atomic
 
 /// Sin imagen que decodificar ni audio: sólo corre el reloj hasta el final de
 /// la pasada o hasta que vuelvan a usarse los frames.
+#[cfg(target_os = "macos")]
 fn wait_inactive(origin: Instant, duration: Duration, active: &AtomicBool, cancelled: &AtomicBool) -> PassEnd {
     while !cancelled.load(Ordering::Relaxed) {
         let elapsed = origin.elapsed();
@@ -207,6 +253,7 @@ fn wait_inactive(origin: Instant, duration: Duration, active: &AtomicBool, cance
 }
 
 /// Lector desde `start` (posición en el archivo), con imagen sólo si `with_video`.
+#[cfg(target_os = "macos")]
 fn open(asset: &Asset, start: Duration, with_video: bool) -> Option<Pass> {
     // PCM float32 intercalado a 48 kHz estéreo: el formato del mezclador.
     match asset.reader(start, with_video, SAMPLE_RATE, CHANNELS as u32) {
@@ -219,6 +266,7 @@ fn open(asset: &Asset, start: Duration, with_video: bool) -> Option<Pass> {
 }
 
 /// Segundos de presentación de una muestra (0 si no lo trae o está dañado).
+#[cfg(target_os = "macos")]
 fn pts(sample: &CMSampleBuffer) -> Duration {
     let secs = seconds(sample.pts());
     let valid = secs.is_finite() && (0.0..MAX_DURATION_SECS).contains(&secs);
@@ -227,6 +275,7 @@ fn pts(sample: &CMSampleBuffer) -> Duration {
 
 /// PCM float32 intercalado de una muestra de audio, en `data` (se reutiliza
 /// su memoria de una muestra a la siguiente).
+#[cfg(target_os = "macos")]
 fn pcm_into(sample: &CMSampleBuffer, data: &mut Vec<f32>) {
     sample.copy_f32(data);
 }
@@ -235,6 +284,7 @@ fn pcm_into(sample: &CMSampleBuffer, data: &mut Vec<f32>) {
 /// El audio anterior a `audio_from` ya se entregó y se salta. Si cambia si se
 /// usan los frames (`active` distinto de `with_video`), se para para seguir en
 /// otro lector (ver `PassEnd::Switch`).
+#[cfg(target_os = "macos")]
 #[allow(clippy::too_many_arguments)]
 fn run_pass(
     pass: &Pass,
