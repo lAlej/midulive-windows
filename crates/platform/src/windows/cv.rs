@@ -10,7 +10,7 @@ use std::sync::Arc;
 pub const PIXEL_FORMAT_BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 
 /// Buffer de píxeles con conteo de referencias, compartible entre hilos.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct PixelBuffer {
     data: Arc<Vec<u8>>,
     width: usize,
@@ -22,17 +22,27 @@ pub struct PixelBuffer {
     p3: bool,
 }
 
+impl PartialEq for PixelBuffer {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.data, &other.data)
+    }
+}
+
+impl Eq for PixelBuffer {}
+
 impl PixelBuffer {
     /// Crea un buffer BGRA en memoria a partir de `data`.
     ///
     /// Devuelve `None` si el tamaño de `data` es menor que `width * height * 4`
-    /// o si las dimensiones provocan desbordamiento.
-    pub fn from_bgra(width: usize, height: usize, data: Vec<u8>) -> Option<Self> {
+    /// o si las dimensiones provocan desbordamiento. Si `data` contiene bytes
+    /// sobrantes, se trunca a `width * height * 4`.
+    pub fn from_bgra(width: usize, height: usize, mut data: Vec<u8>) -> Option<Self> {
         let stride = width.checked_mul(4)?;
         let required = stride.checked_mul(height)?;
         if data.len() < required {
             return None;
         }
+        data.truncate(required);
         Some(Self {
             data: Arc::new(data),
             width,
@@ -284,11 +294,20 @@ mod tests {
     }
 
     #[test]
-    fn from_bgra_validates_len() {
+    fn from_bgra_validates_and_truncates_len() {
         assert!(PixelBuffer::from_bgra(2, 2, vec![0; 15]).is_none());
-        let buf = PixelBuffer::from_bgra(2, 2, vec![7; 16]).expect("valid bgra");
+        let buf = PixelBuffer::from_bgra(2, 2, vec![7; 32]).expect("valid bgra");
         assert!(buf.is_bgra());
         let lock = buf.lock_read().unwrap();
         assert_eq!(lock.plane(0).unwrap().data.len(), 16);
+    }
+
+    #[test]
+    fn pixel_buffer_equality_is_by_identity() {
+        let pool = BufferPool::new(2, 2, PIXEL_FORMAT_BGRA, ColorMatrix::Bt709).expect("valid pool");
+        let a = pool.next().expect("buffer a");
+        let b = pool.next().expect("buffer b");
+        assert_ne!(a, b);
+        assert_eq!(a, a.clone());
     }
 }
