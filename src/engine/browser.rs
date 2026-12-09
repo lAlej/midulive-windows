@@ -8,35 +8,53 @@
 //! pasa por la cola principal de GCD.
 
 use super::capture::FrameSlot;
+#[cfg(target_os = "macos")]
 use super::sys::{BufferPool, ColorMatrix, PixelBuffer};
 use crate::config::BrowserSource;
+#[cfg(target_os = "macos")]
 use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier};
+#[cfg(target_os = "macos")]
 use objc2::MainThreadMarker;
+#[cfg(target_os = "macos")]
 use objc2_core_graphics::CGImage;
+#[cfg(target_os = "macos")]
 use objc2_core_video::kCVPixelFormatType_32BGRA;
-use platform::web::WebPage;
-use std::cell::RefCell;
-use std::collections::HashMap;
+#[cfg(target_os = "macos")]
 use parking_lot::Mutex;
+#[cfg(target_os = "macos")]
+use platform::web::WebPage;
+#[cfg(target_os = "macos")]
+use std::cell::RefCell;
+#[cfg(target_os = "macos")]
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::AtomicBool;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+#[cfg(target_os = "macos")]
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Una instantánea que no termina en este tiempo: la página está colgada.
+#[cfg(target_os = "macos")]
 const SNAPSHOT_STUCK: Duration = Duration::from_secs(5);
 /// Segundos seguidos de instantáneas fallidas (el proceso de la página murió:
 /// WebKit no lo relanza solo) tras los que se rehace la página.
+#[cfg(target_os = "macos")]
 const FAILING_SECS: u64 = 3;
 /// Entre dos reaperturas de la misma página; si tras rehacerla sigue sin
 /// dibujarse, cada vez se espera el doble (hasta `RECREATE_MAX`).
+#[cfg(target_os = "macos")]
 const RECREATE_EVERY: Duration = Duration::from_secs(10);
+#[cfg(target_os = "macos")]
 const RECREATE_MAX: Duration = Duration::from_secs(300);
 
 /// Lo que comparten la página vigente (en el hilo principal) y su reloj.
 /// Cada apertura crea su propio `PageHealth` y marca `alive = false` al cerrarla:
 /// así un callback rezagado de una página colgada nunca pisa la nueva.
+#[cfg(target_os = "macos")]
 #[derive(Clone)]
 struct PageHealth {
     alive: Arc<AtomicBool>,
@@ -50,6 +68,7 @@ struct PageHealth {
     crashed: Arc<AtomicBool>,
 }
 
+#[cfg(target_os = "macos")]
 impl PageHealth {
     fn new(drawn: Arc<AtomicU64>) -> Self {
         Self {
@@ -63,19 +82,23 @@ impl PageHealth {
 }
 
 /// Página cargada y su bandera de vida. Vive en el hilo principal.
+#[cfg(target_os = "macos")]
 type Page = (WebPage, Arc<AtomicBool>);
 
+#[cfg(target_os = "macos")]
 thread_local! {
     /// Páginas abiertas, por id. Sólo se toca desde el hilo principal.
     static PAGES: RefCell<HashMap<u64, Page>> = RefCell::new(HashMap::new());
 }
 
 /// Sesión de captura de una página. Al soltarla se cierra la página.
+#[cfg(target_os = "macos")]
 pub struct BrowserCapture {
     id: u64,
     stop: Arc<AtomicBool>,
 }
 
+#[cfg(target_os = "macos")]
 impl BrowserCapture {
     /// `active`: hay alguien consumiendo frames (preview visible o emisión).
     pub fn start(source: &BrowserSource, slot: Arc<FrameSlot>, active: Arc<AtomicBool>) -> Self {
@@ -191,11 +214,25 @@ impl BrowserCapture {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for BrowserCapture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         let id = self.id;
         DispatchQueue::main().exec_async(move || close_page(id));
+    }
+}
+
+/// Stub de captura de navegador en plataformas distintas de macOS.
+#[cfg(not(target_os = "macos"))]
+pub struct BrowserCapture;
+
+#[cfg(not(target_os = "macos"))]
+impl BrowserCapture {
+    /// `active`: hay alguien consumiendo frames (preview visible o emisión).
+    pub fn start(source: &BrowserSource, _slot: Arc<FrameSlot>, _active: Arc<AtomicBool>) -> Self {
+        log::warn!("Fuente de navegador ({}): No implementado aún en Windows", host_of(&source.url));
+        Self
     }
 }
 
@@ -207,6 +244,7 @@ fn host_of(url: &str) -> &str {
 }
 
 /// JavaScript que añade `css` a la página como hoja de estilos.
+#[cfg(any(target_os = "macos", test))]
 fn css_script(css: &str) -> String {
     let literal = serde_json::to_string(css).unwrap_or_else(|_| "\"\"".into());
     format!(
@@ -215,6 +253,7 @@ fn css_script(css: &str) -> String {
     )
 }
 
+#[cfg(target_os = "macos")]
 fn open_page(id: u64, source: &BrowserSource, slot: Arc<FrameSlot>, health: PageHealth) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some(url) = source.resolved_url() else { return };
@@ -277,6 +316,7 @@ fn open_page(id: u64, source: &BrowserSource, slot: Arc<FrameSlot>, health: Page
     PAGES.with(|pages| pages.borrow_mut().insert(id, (page, alive)));
 }
 
+#[cfg(target_os = "macos")]
 fn set_page_awake(id: u64, awake: bool) {
     PAGES.with(|pages| {
         if let Some((page, _)) = pages.borrow().get(&id) {
@@ -285,6 +325,7 @@ fn set_page_awake(id: u64, awake: bool) {
     });
 }
 
+#[cfg(target_os = "macos")]
 fn close_page(id: u64) {
     let removed = PAGES.with(|pages| pages.borrow_mut().remove(&id));
     if let Some((page, alive)) = removed {
@@ -293,6 +334,7 @@ fn close_page(id: u64) {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn snapshot(id: u64, busy: Arc<AtomicBool>) {
     PAGES.with(|pages| {
         let pages = pages.borrow();
@@ -309,6 +351,7 @@ fn snapshot(id: u64, busy: Arc<AtomicBool>) {
 }
 
 /// Vuelca la instantánea en un buffer BGRA premultiplicado con IOSurface.
+#[cfg(target_os = "macos")]
 fn draw(cg: &CGImage, pool: &BufferPool) -> Option<PixelBuffer> {
     let mut buffer = pool.next_mut()?;
     // WebKit entrega sRGB: en un contexto sRGB se copia sin convertir el color
@@ -320,6 +363,7 @@ fn draw(cg: &CGImage, pool: &BufferPool) -> Option<PixelBuffer> {
 }
 
 /// ¿Los dos buffers (BGRA del mismo pool) tienen los mismos píxeles?
+#[cfg(target_os = "macos")]
 fn same_pixels(a: &PixelBuffer, b: &PixelBuffer, (w, h): (usize, usize)) -> bool {
     if a == b {
         return true;

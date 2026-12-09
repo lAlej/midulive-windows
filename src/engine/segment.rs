@@ -4,13 +4,20 @@
 //! visible lo pide.
 
 use super::capture::{FrameSlot, MaskedSlot};
+#[cfg(target_os = "macos")]
 use super::sys::{BufferPool, ColorMatrix, PixelBuffer};
+#[cfg(target_os = "macos")]
 use objc2_core_video::{kCVPixelFormatType_32BGRA, kCVPixelFormatType_OneComponent8};
+#[cfg(target_os = "macos")]
 use platform::vision::PersonSegmenter;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::Ordering;
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
 pub struct Segmenter {
     pub output: Arc<MaskedSlot>,
     /// Calidad «rápida» (menos CPU) en vez de «equilibrada».
@@ -18,6 +25,7 @@ pub struct Segmenter {
     stop: Arc<AtomicBool>,
 }
 
+#[cfg(target_os = "macos")]
 impl Segmenter {
     /// `active`: si alguien usa los frames. Mientras no (ventana oculta y sin
     /// emisión ni grabación) no se calcula la máscara, que es lo caro.
@@ -38,12 +46,31 @@ impl Segmenter {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for Segmenter {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
     }
 }
 
+/// Stub de segmentación en plataformas distintas de macOS (sin hilo de segmentación).
+#[cfg(not(target_os = "macos"))]
+pub struct Segmenter {
+    pub output: Arc<MaskedSlot>,
+    /// Calidad «rápida» (menos CPU) en vez de «equilibrada».
+    pub fast: bool,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl Segmenter {
+    /// `active`: si alguien usa los frames. En Windows aún no está implementado.
+    pub fn start(_input: Arc<FrameSlot>, fast: bool, _active: Arc<AtomicBool>) -> Self {
+        log::warn!("Segmentación de fondo: No implementado aún en Windows");
+        Self { output: Arc::new(MaskedSlot::default()), fast }
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn run(input: Arc<FrameSlot>, output: Arc<MaskedSlot>, stop: Arc<AtomicBool>, fast: bool, active: Arc<AtomicBool>) {
     // «Balanced» va sobrado a 30-60 fps en Apple Silicon con bordes limpios;
     // «Fast» gasta la mitad. Se crea y se usa sólo en este hilo.
@@ -77,13 +104,17 @@ fn run(input: Arc<FrameSlot>, output: Arc<MaskedSlot>, stop: Arc<AtomicBool>, fa
 
 /// Peso de la máscara nueva donde la imagen está quieta: Vision duda frame a
 /// frame en lo ambiguo (el micro, un objeto con cara) y eso se ve como parpadeo.
+#[cfg(any(target_os = "macos", test))]
 const STILL_WEIGHT: f32 = 0.2;
 /// Diferencia de luma (0-255) que se considera ruido del sensor…
+#[cfg(any(target_os = "macos", test))]
 const LUMA_NOISE: f32 = 6.0;
 /// …y a partir de la que es movimiento real: ahí manda la máscara nueva, sin estela.
+#[cfg(any(target_os = "macos", test))]
 const LUMA_MOTION: f32 = 30.0;
 
 /// Suavizado temporal de la máscara, a su resolución (unos cientos de KB).
+#[cfg(target_os = "macos")]
 #[derive(Default)]
 struct Matte {
     width: usize,
@@ -99,6 +130,7 @@ struct Matte {
     pool: Option<BufferPool>,
 }
 
+#[cfg(target_os = "macos")]
 impl Matte {
     /// Suaviza `mask` (OneComponent8 de Vision) con la luma de `frame` y la deja
     /// en un `PixelBuffer` con IOSurface (lo que necesita Metal).
@@ -151,6 +183,7 @@ impl Matte {
 /// Mezcla la máscara nueva con la acumulada: mucho donde la imagen está quieta
 /// (quita el parpadeo) y nada donde se mueve (sin estela). Sin luma (formato
 /// desconocido) se mezcla a medias.
+#[cfg(any(target_os = "macos", test))]
 fn smooth(value: &mut [f32], prev_luma: &mut [u8], mask: &[u8], luma: Option<&[u8]>) {
     for i in 0..value.len() {
         let weight = match luma {
@@ -166,12 +199,14 @@ fn smooth(value: &mut [f32], prev_luma: &mut [u8], mask: &[u8], luma: Option<&[u
     }
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Default)]
 struct LumaColumns {
     frame_width: usize,
     offsets: Vec<usize>,
 }
 
+#[cfg(target_os = "macos")]
 impl LumaColumns {
     fn for_grid(&mut self, frame_width: usize, grid_width: usize) -> &[usize] {
         if self.frame_width != frame_width || self.offsets.len() != grid_width {
@@ -185,6 +220,7 @@ impl LumaColumns {
 
 /// Luma del frame en una rejilla de `w`×`h` (media de 2×2 píxeles, que reduce el
 /// ruido del sensor). Lee el plano Y de NV12 o los colores de BGRA.
+#[cfg(target_os = "macos")]
 fn sample_luma(frame: &PixelBuffer, w: usize, h: usize, out: &mut Vec<u8>, columns: &mut LumaColumns) -> bool {
     let (fw, fh) = (frame.width(), frame.height());
     if fw < 2 || fh < 2 {
@@ -251,6 +287,7 @@ mod tests {
     }
 
     /// La rejilla de luma da exactamente lo mismo que muestrear píxel a píxel.
+    #[cfg(target_os = "macos")]
     #[test]
     fn luma_grid_matches_per_pixel_sampling() {
         use objc2_core_video::kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;

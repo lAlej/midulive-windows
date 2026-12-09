@@ -1,29 +1,44 @@
 //! Captura nativa: ScreenCaptureKit (pantalla, ventanas, audio del sistema)
 //! y AVFoundation (cámaras y micrófonos).
 
-use super::audio::{AudioInput, SAMPLE_RATE};
+use super::audio::AudioInput;
+#[cfg(any(target_os = "macos", test))]
+use super::audio::SAMPLE_RATE;
 use super::capture::FrameSlot;
 use crate::config::VideoSettings;
+#[cfg(target_os = "macos")]
 use objc2::MainThreadMarker;
+#[cfg(target_os = "macos")]
 use objc2_app_kit::NSScreen;
+#[cfg(target_os = "macos")]
 use objc2_core_graphics::{CGMainDisplayID, CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
+#[cfg(target_os = "macos")]
 use objc2_core_media::{CMClock, CMSampleBuffer, CMTime, CMTimeFlags};
+#[cfg(target_os = "macos")]
 use objc2_core_video::{kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange};
+#[cfg(target_os = "macos")]
 use objc2_foundation::{NSNumber, NSString};
+#[cfg(target_os = "macos")]
 use parking_lot::Mutex;
+#[cfg(target_os = "macos")]
 use platform::capture::{
     CaptureSession, Permission, SampleHandler, ScreenStream, Shareable, StreamOptions, StreamTarget,
 };
+#[cfg(target_os = "macos")]
 use platform::cm::{AudioPcm, Pcm, SampleBufferExt, host_age_secs, seconds};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::AtomicBool;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(any(target_os = "macos", test))]
 use std::time::{Duration, Instant};
 
 // ---------- Receptor de muestras (vídeo y audio) ----------
 
 /// `MIDULIVE_DEBUG_CAPTURE`: traza cada muestra. Se lee una vez (consultar el
 /// entorno en cada frame toma un cerrojo global y reserva memoria).
+#[cfg(target_os = "macos")]
 fn debug_capture() -> bool {
     static ON: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var_os("MIDULIVE_DEBUG_CAPTURE").is_some());
@@ -33,6 +48,7 @@ fn debug_capture() -> bool {
 /// Fallos simulados para probar la recuperación en vivo (`MIDULIVE_FAULTS`,
 /// p. ej. `screen-stop=15,camera-stall=20,mic-stall=25`: segundos desde que
 /// arranca cada captura). Cada fallo ocurre una sola vez por proceso.
+#[cfg(target_os = "macos")]
 fn fault_after(name: &str) -> Option<Duration> {
     static FAULTS: std::sync::LazyLock<Vec<(String, u64)>> = std::sync::LazyLock::new(|| {
         std::env::var("MIDULIVE_FAULTS").unwrap_or_default().split(',')
@@ -43,13 +59,16 @@ fn fault_after(name: &str) -> Option<Duration> {
 }
 
 /// La primera vez que se pregunta por el fallo `name` (si está configurado).
+#[cfg(target_os = "macos")]
 fn take_fault(name: &str, once: &AtomicBool) -> Option<Duration> {
     fault_after(name).filter(|_| !once.swap(true, Ordering::Relaxed))
 }
 
 /// Margen compartido para absorber variaciones en la entrega de ambas pistas.
+#[cfg(any(target_os = "macos", test))]
 const CAPTURE_PLAYOUT: Duration = Duration::from_millis(50);
 
+#[cfg(target_os = "macos")]
 fn capture_presentation(sample: &CMSampleBuffer, clock: Option<&CMClock>) -> Instant {
     let now = Instant::now();
     let duration = seconds(sample.duration_time());
@@ -63,6 +82,7 @@ fn capture_presentation(sample: &CMSampleBuffer, clock: Option<&CMClock>) -> Ins
     capture_deadline(now, age, arrival)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn capture_deadline(received: Instant, age_secs: f64, earliest: Instant) -> Instant {
     let delta = Duration::from_secs_f64(age_secs.abs());
     let captured = if age_secs >= 0.0 { received.checked_sub(delta).unwrap_or(received) } else { received + delta };
@@ -76,6 +96,7 @@ fn capture_deadline(received: Instant, age_secs: f64, earliest: Instant) -> Inst
 /// lo hace al reproducir), macOS entrega el sonido del ordenador con 1-2 ms de
 /// ceros en cada ciclo (512 o 1024 muestras) y suena como una interferencia.
 /// Reproducido a los 19 minutos; una captura recién abierta sale limpia.
+#[cfg(any(target_os = "macos", test))]
 #[derive(Default)]
 struct PeriodicGaps {
     /// Muestras recibidas y ceros seguidos justo antes de la actual.
@@ -89,6 +110,7 @@ struct PeriodicGaps {
     count: u32,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl PeriodicGaps {
     /// Todos los tamaños de búfer habituales son múltiplos de éste.
     const CYCLE: u64 = 256;
@@ -128,6 +150,7 @@ impl PeriodicGaps {
 }
 
 /// Lo que el hilo que vigila una captura de ScreenCaptureKit sabe de ella.
+#[cfg(target_os = "macos")]
 #[derive(Default)]
 struct ScreenHealth {
     /// Última llamada (`sys::now_ns`), traiga imagen o no: con la pantalla
@@ -140,6 +163,7 @@ struct ScreenHealth {
     gaps: Mutex<PeriodicGaps>,
 }
 
+#[cfg(target_os = "macos")]
 impl ScreenHealth {
     fn check_audio(&self, sample: &CMSampleBuffer) {
         let _ = sample.audio_pcm(|pcm| {
@@ -155,6 +179,7 @@ impl ScreenHealth {
 }
 
 /// Destino de las muestras de una captura: el hueco de frames y/o la entrada de audio.
+#[cfg(target_os = "macos")]
 struct Sink {
     slot: Option<Arc<FrameSlot>>,
     audio: Option<Arc<AudioInput>>,
@@ -169,6 +194,7 @@ struct Sink {
     health: Option<Arc<ScreenHealth>>,
 }
 
+#[cfg(target_os = "macos")]
 impl Sink {
     fn stalled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed) || self.stall_at.is_some_and(|at| Instant::now() >= at)
@@ -181,6 +207,7 @@ impl Sink {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl SampleHandler for Sink {
     fn video(&self, sample: &CMSampleBuffer, clock: Option<&CMClock>) {
         let Some(slot) = &self.slot else { return };
@@ -223,6 +250,7 @@ impl SampleHandler for Sink {
 
 /// Avisa una sola vez si no se puede leer el audio (si no, el fallo pasaría
 /// desapercibido: llegan muestras pero el vúmetro sigue a cero).
+#[cfg(target_os = "macos")]
 fn warn_audio_once(status: i32, needed: usize) {
     static WARNED: AtomicBool = AtomicBool::new(false);
     if !WARNED.swap(true, Ordering::Relaxed) {
@@ -232,6 +260,7 @@ fn warn_audio_once(status: i32, needed: usize) {
 
 /// Convierte un CMSampleBuffer PCM (float32 o int16, intercalado o planar) y lo
 /// envía al mezclador.
+#[cfg(target_os = "macos")]
 fn push_audio_sample(sample: &CMSampleBuffer, input: &AudioInput, at: Instant) {
     let pushed = sample.audio_pcm(|AudioPcm { frames, rate, data }| {
         let same_rate = rate == SAMPLE_RATE || rate == 0;
@@ -270,16 +299,29 @@ fn push_audio_sample(sample: &CMSampleBuffer, input: &AudioInput, at: Instant) {
 
 // ---------- Permisos ----------
 
+#[cfg(target_os = "macos")]
 pub fn screen_permission() -> bool {
     CGPreflightScreenCaptureAccess()
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn screen_permission() -> bool {
+    true
+}
+
 /// Muestra el diálogo del sistema (sólo la primera vez).
+#[cfg(target_os = "macos")]
 pub fn request_screen_permission() -> bool {
     CGRequestScreenCaptureAccess()
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn request_screen_permission() -> bool {
+    true
+}
+
 /// Ejecuta `then(true)` cuando hay permiso de cámara/micrófono (pidiéndolo si hace falta).
+#[cfg(target_os = "macos")]
 fn with_av_permission(video: bool, then: impl Fn(bool) + Send + 'static) {
     match platform::capture::permission(video) {
         Permission::Authorized => then(true),
@@ -327,6 +369,7 @@ pub struct ShareableContent {
 }
 
 /// Lista pantallas y ventanas capturables. Bloquea como mucho ~3 s; llamar fuera del hilo de UI.
+#[cfg(target_os = "macos")]
 pub fn list_shareable() -> ShareableContent {
     let (tx, rx) = crossbeam_channel::bounded(1);
     platform::capture::fetch_shareable(move |content| {
@@ -367,6 +410,7 @@ pub fn list_shareable() -> ShareableContent {
 
 /// Nombre que macOS da a cada pantalla («Pantalla integrada», «DELL U2723QE»…) por
 /// `CGDirectDisplayID`. AppKit sólo se consulta en el hilo principal; fuera de él, vacío.
+#[cfg(target_os = "macos")]
 pub fn display_names() -> HashMap<u32, String> {
     let Some(mtm) = MainThreadMarker::new() else { return HashMap::new() };
     objc2::rc::autoreleasepool(|_| {
@@ -382,25 +426,60 @@ pub fn display_names() -> HashMap<u32, String> {
 }
 
 /// Pantalla principal (la de la barra de menús).
+#[cfg(target_os = "macos")]
 pub fn main_display_id() -> u32 {
     CGMainDisplayID()
 }
 
+#[cfg(target_os = "macos")]
 fn to_info(device: platform::capture::Device) -> DeviceInfo {
     DeviceInfo { id: device.id, name: device.name }
 }
 
+#[cfg(target_os = "macos")]
 pub fn list_cameras() -> Vec<DeviceInfo> {
     platform::capture::list_devices(true).into_iter().map(to_info).collect()
 }
 
+#[cfg(target_os = "macos")]
 pub fn list_microphones() -> Vec<DeviceInfo> {
     platform::capture::list_devices(false).into_iter().map(to_info).collect()
 }
 
 /// Micrófono que usa el sistema por defecto (el de Ajustes del Sistema → Sonido).
+#[cfg(target_os = "macos")]
 pub fn default_microphone() -> Option<DeviceInfo> {
     platform::capture::default_device(false).map(to_info)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn list_shareable() -> ShareableContent {
+    ShareableContent::default()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn display_names() -> HashMap<u32, String> {
+    HashMap::new()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn main_display_id() -> u32 {
+    0
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn list_cameras() -> Vec<DeviceInfo> {
+    Vec::new()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn list_microphones() -> Vec<DeviceInfo> {
+    Vec::new()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn default_microphone() -> Option<DeviceInfo> {
+    None
 }
 
 /// Nombre aproximado de un dispositivo que no está conectado, sacado de su uniqueID
@@ -424,6 +503,7 @@ pub enum ScreenTarget {
     SystemAudio,
 }
 
+#[cfg(target_os = "macos")]
 impl ScreenTarget {
     /// `None` si la pantalla no está conectada.
     fn stream_target(&self, content: &Shareable) -> Option<StreamTarget> {
@@ -438,6 +518,7 @@ impl ScreenTarget {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn build_stream(
     content: &Shareable,
     target: &ScreenTarget,
@@ -475,6 +556,7 @@ fn build_stream(
 /// nadie usa los frames (ventana oculta y sin emisión ni grabación), 1 por
 /// segundo. Así no se capturan 30-60 frames por segundo para nada, y al volver
 /// a usarse hay una imagen reciente desde el primer momento.
+#[cfg(target_os = "macos")]
 fn frame_interval(fps: u32, active: bool) -> CMTime {
     let (value, timescale) = if active { (1, fps.max(1) as i32) } else { (1, 1) };
     CMTime { value, timescale, flags: CMTimeFlags::Valid, epoch: 0 }
@@ -482,21 +564,27 @@ fn frame_interval(fps: u32, active: bool) -> CMTime {
 
 /// Sin ninguna llamada de ScreenCaptureKit (ni siquiera sin imagen) durante
 /// este tiempo, mientras se usan sus frames, la captura está colgada.
+#[cfg(target_os = "macos")]
 const SCREEN_SILENCE: Duration = Duration::from_secs(3);
 
 /// Como mucho una reapertura por sonido roto cada minuto, por si no lo arregla.
+#[cfg(target_os = "macos")]
 const TORN_REOPEN_INTERVAL: Duration = Duration::from_secs(60);
 
 /// La captura del sonido del ordenador se renueva a partir de esta edad, antes de
 /// que pueda estropearse, si lleva `RENEW_SILENCE` sin sonar nada: no se nota.
+#[cfg(target_os = "macos")]
 const RENEW_AGE: Duration = Duration::from_secs(600);
+#[cfg(target_os = "macos")]
 const RENEW_SILENCE: Duration = Duration::from_secs(5);
 
+#[cfg(target_os = "macos")]
 pub struct ScreenCapture {
     running: Arc<Mutex<Option<ScreenStream>>>,
     cancelled: Arc<AtomicBool>,
 }
 
+#[cfg(target_os = "macos")]
 impl ScreenCapture {
     /// `active`: si alguien usa los frames; sin él (sólo audio) no se regula.
     pub fn start(
@@ -670,6 +758,7 @@ impl ScreenCapture {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for ScreenCapture {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
@@ -679,8 +768,27 @@ impl Drop for ScreenCapture {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+pub struct ScreenCapture;
+
+#[cfg(not(target_os = "macos"))]
+impl ScreenCapture {
+    /// `active`: si alguien usa los frames; sin él (sólo audio) no se regula.
+    pub fn start(
+        target: ScreenTarget,
+        _slot: Option<Arc<FrameSlot>>,
+        _audio: Option<Arc<AudioInput>>,
+        _video: &VideoSettings,
+        _active: Option<Arc<AtomicBool>>,
+    ) -> Self {
+        log::warn!("Captura de {target:?}: No implementado aún en Windows");
+        Self
+    }
+}
+
 // ---------- Cámara y micrófono ----------
 
+#[cfg(target_os = "macos")]
 pub struct AvCapture {
     running: Arc<Mutex<Option<Arc<CaptureSession>>>>,
     cancelled: Arc<AtomicBool>,
@@ -697,6 +805,7 @@ pub struct AvCapture {
     video: bool,
 }
 
+#[cfg(target_os = "macos")]
 impl AvCapture {
     /// `active`: si alguien usa los frames (ver `CAMERA_IDLE_STOP`).
     /// `canvas`: alto y fps del lienzo (ver `platform::capture::CaptureSession::build`).
@@ -855,10 +964,13 @@ impl AvCapture {
 }
 
 /// Tras un intento fallido de abrir la cámara o el micro, cuándo se reintenta.
+#[cfg(target_os = "macos")]
 const REOPEN_AFTER: Duration = Duration::from_secs(3);
 /// Sin muestras durante este tiempo, la captura se da por colgada y se reabre.
+#[cfg(target_os = "macos")]
 const STALLED_AFTER: Duration = Duration::from_secs(3);
 
+#[cfg(target_os = "macos")]
 impl Drop for AvCapture {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
@@ -878,7 +990,36 @@ impl Drop for AvCapture {
 /// ni grabación) tras el que se detiene la cámara. Cambiar de app un momento no
 /// la toca; con la app mucho rato en segundo plano deja de consumir (y se apaga
 /// su piloto). Al volver a usarse se reanuda sola.
+#[cfg(target_os = "macos")]
 const CAMERA_IDLE_STOP: Duration = Duration::from_secs(30);
+
+#[cfg(not(target_os = "macos"))]
+pub struct AvCapture {
+    video: bool,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl AvCapture {
+    /// `active`: si alguien usa los frames.
+    /// `canvas`: alto y fps del lienzo.
+    pub fn camera(_device_id: &str, _slot: Arc<FrameSlot>, _canvas: (u32, u32), _active: Arc<AtomicBool>) -> Self {
+        log::warn!("Captura de cámara: No implementado aún en Windows");
+        Self { video: true }
+    }
+
+    pub fn microphone(_device_id: Option<&str>, _input: Arc<AudioInput>) -> Self {
+        log::warn!("Captura de micrófono: No implementado aún en Windows");
+        Self { video: false }
+    }
+
+    pub fn needs_restart(&self, _follow_default: bool) -> bool {
+        false
+    }
+
+    pub fn is_camera(&self) -> bool {
+        self.video
+    }
+}
 
 #[cfg(test)]
 mod tests {
