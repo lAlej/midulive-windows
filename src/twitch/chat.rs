@@ -7,7 +7,9 @@ use anyhow::{Result, anyhow, bail};
 use crossbeam_channel::{Receiver, Sender};
 use std::io::{ErrorKind, Read, Write};
 use std::ops::Range;
+#[cfg(unix)]
 use std::os::fd::AsFd;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,6 +21,7 @@ const PORT: u16 = 6697;
 const POLL: Duration = Duration::from_millis(150);
 /// Con la conexión abierta el hilo duerme hasta que llegan datos, un mensaje
 /// saliente o la orden de parar (las despierta `Waker`); como mucho este tiempo.
+#[cfg(unix)]
 const IDLE_CHECK: Duration = Duration::from_secs(5);
 /// Twitch manda PING cada ~5 min, pero una conexión medio caída (NAT, router)
 /// no avisa: tras este silencio se le hace PING nosotros.
@@ -87,6 +90,7 @@ pub enum ChatEvent {
 pub struct ChatHandle {
     outgoing: Sender<String>,
     stop: Arc<AtomicBool>,
+    #[cfg(unix)]
     waker: Option<UnixStream>,
 }
 
@@ -99,6 +103,7 @@ impl ChatHandle {
 
     fn wake(&self) {
         // No bloquea: si ya hay bytes pendientes, el hilo despertará igual.
+        #[cfg(unix)]
         if let Some(mut waker) = self.waker.as_ref() {
             let _ = waker.write(&[1]);
         }
@@ -113,8 +118,10 @@ impl Drop for ChatHandle {
 }
 
 /// Extremo del hilo del chat: se vuelve legible con cada `ChatHandle::wake`.
+#[cfg(unix)]
 struct Waker(Option<UnixStream>);
 
+#[cfg(unix)]
 impl Waker {
     fn drain(&self) {
         let mut buf = [0u8; 64];
@@ -124,23 +131,36 @@ impl Waker {
     }
 }
 
+#[cfg(not(unix))]
+struct Waker;
+
 pub fn connect(client: Arc<Client>, login: String, events: async_channel::Sender<ChatEvent>) -> ChatHandle {
     let (outgoing, rx) = crossbeam_channel::bounded(32);
     let stop = Arc::new(AtomicBool::new(false));
     // Sin el par de sockets, el hilo se despierta cada `POLL` (como antes).
-    let pair = UnixStream::pair()
-        .and_then(|(a, b)| {
-            a.set_nonblocking(true)?;
-            b.set_nonblocking(true)?;
-            Ok((a, b))
-        })
-        .map_err(|e| log::warn!("Chat de Twitch: sin despertador ({e})"))
-        .ok();
-    let (waker, wake_rx) = match pair {
-        Some((a, b)) => (Some(a), Waker(Some(b))),
-        None => (None, Waker(None)),
+    #[cfg(unix)]
+    let (waker, wake_rx) = {
+        let pair = UnixStream::pair()
+            .and_then(|(a, b)| {
+                a.set_nonblocking(true)?;
+                b.set_nonblocking(true)?;
+                Ok((a, b))
+            })
+            .map_err(|e| log::warn!("Chat de Twitch: sin despertador ({e})"))
+            .ok();
+        match pair {
+            Some((a, b)) => (Some(a), Waker(Some(b))),
+            None => (None, Waker(None)),
+        }
     };
-    let handle = ChatHandle { outgoing, stop: stop.clone(), waker };
+    #[cfg(not(unix))]
+    let wake_rx = Waker;
+    let handle = ChatHandle {
+        outgoing,
+        stop: stop.clone(),
+        #[cfg(unix)]
+        waker,
+    };
     let channel = login.to_lowercase();
     let report = events.clone();
     let spawned = std::thread::Builder::new()
@@ -227,6 +247,7 @@ fn session(
             }
             None => {}
         }
+        #[cfg(unix)]
         if let Some(wake) = &waker.0 {
             // Lo que rustls ya tiene descifrado se lee sin esperar al socket.
             let buffered = stream
@@ -244,6 +265,8 @@ fn session(
                 continue;
             }
         }
+        #[cfg(not(unix))]
+        let _ = waker;
         match stream.read(&mut buf) {
             Ok(0) => bail!("{}", tr("El servidor de chat cerró la conexión", "The chat server closed the connection")),
             Ok(n) => {
@@ -313,6 +336,7 @@ fn session(
 
 /// Espera a que `sock` tenga datos (o se cierre), a que se despierte el hilo o
 /// a que pase `timeout`. `true` sólo si hay algo que leer del socket.
+#[cfg(unix)]
 fn socket_ready(sock: &impl AsFd, wake: &UnixStream, waker: &Waker, timeout: Duration) -> bool {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     let mut fds = [PollFd::new(sock, PollFlags::IN), PollFd::new(wake, PollFlags::IN)];
@@ -541,6 +565,7 @@ fn to_event(msg: &IrcMessage, channel: &str) -> Option<ChatEvent> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn idle_connection_sleeps_until_data_or_wake() {
         let (mut server, sock) = UnixStream::pair().unwrap();
