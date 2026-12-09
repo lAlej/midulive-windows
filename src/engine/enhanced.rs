@@ -89,7 +89,8 @@ pub fn request(key: &str, canvases: &[CanvasInfo]) -> Result<Plan> {
     plan(config, key, canvases)
 }
 
-fn post_body(key: &str, canvases: &[CanvasInfo]) -> serde_json::Value {
+#[cfg(target_os = "macos")]
+fn system_capabilities() -> serde_json::Value {
     let cpu = sysctl_string("machdep.cpu.brand_string").unwrap_or_else(|| "Apple Silicon".into());
     let total = sysctl_u64("hw.memsize").unwrap_or(0);
     let free = sysctl_u64("vm.page_free_count").unwrap_or(0).saturating_mul(sysctl_u64("hw.pagesize").unwrap_or(16384));
@@ -105,6 +106,64 @@ fn post_body(key: &str, canvases: &[CanvasInfo]) -> serde_json::Value {
         (info.operatingSystemVersionString().to_string(), release)
     });
     json!({
+        "cpu": {
+            "physical_cores": sysctl_u64("hw.physicalcpu").unwrap_or(1),
+            "logical_cores": sysctl_u64("hw.logicalcpu").unwrap_or(1),
+            "speed": null,
+            "name": cpu,
+        },
+        "memory": { "total": total, "free": free },
+        "gaming_features": null,
+        "system": {
+            "version": os_version_string,
+            "name": "macOS",
+            "build": 0,
+            "release": release,
+            "revision": "",
+            "bits": 64,
+            "arm": cfg!(target_arch = "aarch64"),
+            "armEmulation": false,
+        },
+        // Apple Silicon: la GPU es la del SoC (vendor_id 0x106b es Apple).
+        "gpu": [{
+            "model": cpu,
+            "vendor_id": 0x106b,
+            "device_id": 0,
+            "dedicated_video_memory": 0,
+            "shared_system_memory": 0,
+            "driver_version": null,
+        }],
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_capabilities() -> serde_json::Value {
+    let cores = std::thread::available_parallelism().map(|n| n.get() as u64).unwrap_or(1);
+    json!({
+        "cpu": {
+            "physical_cores": cores,
+            "logical_cores": cores,
+            "speed": null,
+            "name": "Unknown CPU",
+        },
+        "memory": { "total": 0, "free": 0 },
+        "gaming_features": null,
+        "system": {
+            "version": "",
+            "name": if cfg!(target_os = "windows") { "Windows" } else { std::env::consts::OS },
+            "build": 0,
+            "release": "unknown",
+            "revision": "",
+            "bits": usize::BITS,
+            "arm": cfg!(target_arch = "aarch64"),
+            "armEmulation": false,
+        },
+        "gpu": [],
+    })
+}
+
+fn post_body(key: &str, canvases: &[CanvasInfo]) -> serde_json::Value {
+    json!({
         "service": "IVS",
         "schema_version": "2025-01-25",
         "authentication": key,
@@ -113,35 +172,7 @@ fn post_body(key: &str, canvases: &[CanvasInfo]) -> serde_json::Value {
             "version": env!("CARGO_PKG_VERSION"),
             "supported_codecs": ["h264", "h265"],
         },
-        "capabilities": {
-            "cpu": {
-                "physical_cores": sysctl_u64("hw.physicalcpu").unwrap_or(1),
-                "logical_cores": sysctl_u64("hw.logicalcpu").unwrap_or(1),
-                "speed": null,
-                "name": cpu,
-            },
-            "memory": { "total": total, "free": free },
-            "gaming_features": null,
-            "system": {
-                "version": os_version_string,
-                "name": "macOS",
-                "build": 0,
-                "release": release,
-                "revision": "",
-                "bits": 64,
-                "arm": cfg!(target_arch = "aarch64"),
-                "armEmulation": false,
-            },
-            // Apple Silicon: la GPU es la del SoC (vendor_id 0x106b es Apple).
-            "gpu": [{
-                "model": cpu,
-                "vendor_id": 0x106b,
-                "device_id": 0,
-                "dedicated_video_memory": 0,
-                "shared_system_memory": 0,
-                "driver_version": null,
-            }],
-        },
+        "capabilities": system_capabilities(),
         "preferences": {
             "maximum_aggregate_bitrate": null,
             "maximum_video_tracks": null,
@@ -352,10 +383,12 @@ fn with_config_id(key: &str, user_key: &str, config_id: &str) -> String {
     if params.is_empty() { base.to_string() } else { format!("{base}?{}", params.join("&")) }
 }
 
+#[cfg(target_os = "macos")]
 fn sysctl_string(name: &str) -> Option<String> {
     platform::process::sysctl_string(name)
 }
 
+#[cfg(target_os = "macos")]
 fn sysctl_u64(name: &str) -> Option<u64> {
     platform::process::sysctl_u64(name)
 }
@@ -531,6 +564,7 @@ mod tests {
         let body = post_body("k", &canvases());
         assert_eq!(body["client"]["name"], "midulive");
         assert_eq!(body["preferences"]["canvases"][1]["height"], 1920);
+        #[cfg(target_os = "macos")]
         assert!(body["capabilities"]["memory"]["total"].as_u64().unwrap() > 0);
     }
 

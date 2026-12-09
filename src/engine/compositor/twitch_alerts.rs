@@ -4,6 +4,8 @@
 //! el bucle de render las pone encima de una copia del frame que sólo reciben
 //! los codificadores de Twitch (y el preview, donde la interfaz las marca).
 
+#![cfg(target_os = "macos")]
+
 use super::*;
 use crate::config::{TwitchAlert, TwitchAlertEvent, TwitchAlertStyle};
 use platform::consts::NSFontDescriptorSystemDesignMonospaced;
