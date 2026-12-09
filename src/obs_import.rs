@@ -69,22 +69,31 @@ impl Machine for System {
         crate::engine::compositor::image_size(path)
     }
     fn video_size(&self, path: &str) -> Option<(f32, f32)> {
-        if !Path::new(path).is_file() {
-            return None;
+        #[cfg(target_os = "macos")]
+        {
+            if !Path::new(path).is_file() {
+                return None;
+            }
+            objc2::rc::autoreleasepool(|_| {
+                let (size, turn) = platform::av::Asset::open(path).video_geometry()?;
+                // Vídeos grabados en vertical: la transformación gira 90°.
+                let rotated = turn.b.abs() > 0.5 && turn.c.abs() > 0.5;
+                let (w, h) = if rotated { (size.height, size.width) } else { (size.width, size.height) };
+                (w > 0.0 && h > 0.0).then_some((w as f32, h as f32))
+            })
         }
-        objc2::rc::autoreleasepool(|_| {
-            let (size, turn) = platform::av::Asset::open(path).video_geometry()?;
-            // Vídeos grabados en vertical: la transformación gira 90°.
-            let rotated = turn.b.abs() > 0.5 && turn.c.abs() > 0.5;
-            let (w, h) = if rotated { (size.height, size.width) } else { (size.width, size.height) };
-            (w > 0.0 && h > 0.0).then_some((w as f32, h as f32))
-        })
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = path;
+            None
+        }
     }
     fn countdown_size(&self, countdown: &Countdown) -> Option<(f32, f32)> {
         crate::engine::compositor::countdown_size(countdown)
     }
 }
 
+#[cfg(target_os = "macos")]
 fn system_displays() -> Vec<ObsDisplay> {
     use objc2_core_graphics::{CGDisplayCopyDisplayMode, CGDisplayMode};
 
@@ -100,6 +109,11 @@ fn system_displays() -> Vec<ObsDisplay> {
             ObsDisplay { id, uuid, pixels }
         })
         .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_displays() -> Vec<ObsDisplay> {
+    Vec::new()
 }
 
 /// Carpeta de configuración de OBS.
