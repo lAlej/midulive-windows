@@ -5,6 +5,8 @@
 //! mensajes, la GPU sólo desplaza esa imagen. Por muy rápido que vaya el chat, se
 //! prepara como mucho una imagen por `STEP`: los que llegan mientras tanto entran juntos.
 
+#![cfg(target_os = "macos")]
+
 use super::*;
 use crate::config::{ChatBackground, ChatFeed, Platform};
 use crate::i18n::{is_english, tr};

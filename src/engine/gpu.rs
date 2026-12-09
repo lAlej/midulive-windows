@@ -4,6 +4,7 @@
 
 use crate::config::EncoderKind;
 use crate::i18n::tr;
+#[cfg(target_os = "macos")]
 use objc2_foundation::{NSProcessInfo, NSProcessInfoThermalState};
 use std::time::{Duration, Instant};
 
@@ -65,25 +66,35 @@ impl GpuSampler {
         let now = Instant::now();
         if !self.last.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(900)) {
             self.last = Some(now);
-            let registry_id = match renderer {
-                Renderer::Metal { registry_id, .. } => Some(*registry_id),
-                _ => None,
-            };
-            self.utilization = device_utilization(registry_id);
-            self.avg = match (self.avg, self.utilization) {
-                (Some(avg), Some(u)) => Some(avg + (u - avg) * 0.35),
-                (_, u) => u,
-            };
-            objc2::rc::autoreleasepool(|_| {
-                let info = NSProcessInfo::processInfo();
-                self.thermal = match info.thermalState() {
-                    NSProcessInfoThermalState::Fair => Thermal::Fair,
-                    NSProcessInfoThermalState::Serious => Thermal::Serious,
-                    NSProcessInfoThermalState::Critical => Thermal::Critical,
-                    _ => Thermal::Nominal,
+            #[cfg(target_os = "macos")]
+            {
+                let registry_id = match renderer {
+                    Renderer::Metal { registry_id, .. } => Some(*registry_id),
+                    _ => None,
                 };
-                self.low_power_mode = info.isLowPowerModeEnabled();
-            });
+                self.utilization = device_utilization(registry_id);
+                self.avg = match (self.avg, self.utilization) {
+                    (Some(avg), Some(u)) => Some(avg + (u - avg) * 0.35),
+                    (_, u) => u,
+                };
+                objc2::rc::autoreleasepool(|_| {
+                    let info = NSProcessInfo::processInfo();
+                    self.thermal = match info.thermalState() {
+                        NSProcessInfoThermalState::Fair => Thermal::Fair,
+                        NSProcessInfoThermalState::Serious => Thermal::Serious,
+                        NSProcessInfoThermalState::Critical => Thermal::Critical,
+                        _ => Thermal::Nominal,
+                    };
+                    self.low_power_mode = info.isLowPowerModeEnabled();
+                });
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                self.utilization = None;
+                self.avg = None;
+                self.thermal = Thermal::Nominal;
+                self.low_power_mode = false;
+            }
         }
         GpuStats {
             renderer: renderer.clone(),
@@ -99,6 +110,7 @@ impl GpuSampler {
 
 /// «Device Utilization %» de las estadísticas del acelerador (IOAccelerator).
 /// Con varias GPU se queda con la del compositor; si no la encuentra, la más usada.
+#[cfg(target_os = "macos")]
 fn device_utilization(registry_id: Option<u64>) -> Option<f32> {
     platform::iokit::accelerator_utilization(registry_id)
 }
@@ -330,6 +342,7 @@ mod tests {
         assert!(f.iter().any(|f| f.why.contains("12 frames")));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn lee_el_uso_de_gpu() {
         // En cualquier Mac con GPU hay un IOAccelerator con estadísticas.
