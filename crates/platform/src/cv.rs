@@ -32,6 +32,9 @@ use objc2_core_video::{
 };
 use std::ptr::NonNull;
 
+/// Código FourCC de formato 32-bit BGRA.
+pub const PIXEL_FORMAT_BGRA: u32 = kCVPixelFormatType_32BGRA;
+
 /// CVPixelBuffer con conteo de referencias, compartible entre hilos.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PixelBuffer(pub CFRetained<CVPixelBuffer>);
@@ -54,6 +57,11 @@ impl PixelBuffer {
 
     pub fn pixel_format(&self) -> u32 {
         CVPixelBufferGetPixelFormatType(&self.0)
+    }
+
+    /// Indica si el buffer almacena píxeles BGRA de 32 bits.
+    pub fn is_bgra(&self) -> bool {
+        self.pixel_format() == kCVPixelFormatType_32BGRA
     }
 
     pub fn is_planar(&self) -> bool {
